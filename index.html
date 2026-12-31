@@ -23,7 +23,7 @@ button.sec{background:none;color:var(--tx);border:1px solid var(--line)}#lang{wi
 <p>JSON that won't open. CSV with shifted columns. Text turned to gibberish. Upload the file and we'll try to repair it, for free.</p>
 <div class="later"><b>Results are not instant.</b> After you upload, the work continues off this site: AI models diagnose the file, then a person reviews it. If we succeed, we'll email you. There is no promised deadline.</div></div>
 <form id="f">
-<label for="file"><span lang="bg">Файл (до 50 MB, всякакъв вид)</span><span lang="en">File (up to 50 MB, any type)</span></label><input type="file" id="file" required>
+<label for="file"><span lang="bg">Файл (до 500 MB, всякакъв вид)</span><span lang="en">File (up to 500 MB, any type)</span></label><input type="file" id="file" required>
 <label for="email"><span lang="bg">Имейл за резултата</span><span lang="en">Email for the result</span></label><input type="email" id="email" required maxlength="200" autocomplete="email">
 <label for="note"><span lang="bg">Какво не е наред? (по желание)</span><span lang="en">What's wrong with it? (optional)</span></label><textarea id="note" maxlength="1000"></textarea>
 <label class="ck"><input type="checkbox" id="terms" required><span><span lang="bg">Прочетох <a href="#usloviya">условията</a>. Имам право да споделя файла и в него няма пароли, лични документи или здравни данни.</span><span lang="en">I have read <a href="#terms-en">the terms</a>. I have the right to share this file, and it contains no passwords, identity documents or health data.</span></span></label>
@@ -74,13 +74,13 @@ button.sec{background:none;color:var(--tx);border:1px solid var(--line)}#lang{wi
 <form id="d"><label for="did"><span lang="bg">Номер</span><span lang="en">File number</span></label><input type="text" id="did" required autocomplete="off"><label for="dcode"><span lang="bg">Код за изтриване</span><span lang="en">Deletion code</span></label><input type="text" id="dcode" required autocomplete="off">
 <button class="sec" id="dgo"><span lang="bg">Изтрий файла</span><span lang="en">Delete file</span></button><div id="dst" role="status"></div></form>
 </main><script>
-const API='https://schupeno.mihov-emil.workers.dev',TERMS='2026-12-31',MAX=52428800,$=i=>document.getElementById(i);
+const API='https://schupeno.mihov-emil.workers.dev',TERMS='2026-12-31',MAX=5e8,PART=99e6,$=i=>document.getElementById(i);
 const T={bg:{title:'FIX · Поправка на счупени файлове',ph:'Например: Excel показва всичко в една колона',up:'Качвам… ',wait:'Записвам файла…',del:'Трия…',deleted:'Файлът е изтрит.',
  done:'Файлът е приет. Работата по него продължава извън сайта и ще ти пишем на имейла.',id:'Номер: ',code:'Код за изтриване: ',save:'Запази ги сега. Кодът не може да се покаже втори път.',
- net:'Няма връзка със сървъра. Опитай пак.',meta:'Липсват данни. Презареди страницата и опитай пак.',email:'Имейлът не изглежда верен.',terms:'Условията са сменени. Презареди страницата.',ip_limit:'Стигна дневния лимит от 3 файла. Опитай утре.',day_limit:'За днес приемът е пълен. Опитай утре.',empty:'Файлът е празен (0 байта).',too_big:'Файлът е над 50 MB.',full:'Хранилището е пълно. Опитай по-късно.',not_found:'Няма такъв файл или кодът е грешен.',server:'Нещо се обърка и файлът не е приет. Опитай пак.'},
+ net:'Няма връзка със сървъра. Опитай пак.',meta:'Липсват данни. Презареди страницата и опитай пак.',email:'Имейлът не изглежда верен.',terms:'Условията са сменени. Презареди страницата.',ip_limit:'Стигна дневния лимит от 3 файла. Опитай утре.',day_limit:'За днес приемът е пълен. Опитай утре.',empty:'Файлът е празен (0 байта).',too_big:'Файлът е над 500 MB.',full:'Хранилището е пълно. Опитай по-късно.',not_found:'Няма такъв файл или кодът е грешен.',server:'Нещо се обърка и файлът не е приет. Опитай пак.'},
 en:{title:'FIX · Broken file repair',ph:'For example: Excel shows everything in one column',up:'Uploading… ',wait:'Saving the file…',del:'Deleting…',deleted:'The file has been deleted.',
  done:'File received. Work on it continues off this site, and we will email you.',id:'File number: ',code:'Deletion code: ',save:'Save these now. The code cannot be shown again.',
- net:'Could not reach the server. Try again.',meta:'Some details are missing. Reload the page and try again.',email:'That email address does not look right.',terms:'The terms have changed. Reload the page.',ip_limit:'You have reached the daily limit of 3 files. Try again tomorrow.',day_limit:'We are full for today. Try again tomorrow.',empty:'The file is empty (0 bytes).',too_big:'The file is over 50 MB.',full:'Storage is full. Try again later.',not_found:'No such file, or the code is wrong.',server:'Something went wrong and the file was not accepted. Try again.'}};
+ net:'Could not reach the server. Try again.',meta:'Some details are missing. Reload the page and try again.',email:'That email address does not look right.',terms:'The terms have changed. Reload the page.',ip_limit:'You have reached the daily limit of 3 files. Try again tomorrow.',day_limit:'We are full for today. Try again tomorrow.',empty:'The file is empty (0 bytes).',too_big:'The file is over 500 MB.',full:'Storage is full. Try again later.',not_found:'No such file, or the code is wrong.',server:'Something went wrong and the file was not accepted. Try again.'}};
 let L='bg';const t=k=>T[L][k]||T[L].server;
 function setL(l){L=l;document.documentElement.lang=l;document.title=t('title');$('note').placeholder=t('ph')}
 let sv;try{sv=localStorage.getItem('fix-lang')}catch{}
@@ -94,7 +94,13 @@ $('f').onsubmit=async e=>{e.preventDefault();const f=$('file').files[0],s=$('st'
  if(f.size>MAX)return say(s,t('too_big'),'err');if(!f.size)return say(s,t('empty'),'err');
  $('go').disabled=true;say(s,t('up'));
  try{const m={name:f.name,email:$('email').value,note:$('note').value,terms:$('terms').checked?TERMS:'',archive:$('arch').checked,lang:L};
-  const j=await post('/api/upload',{'X-Meta':encodeURIComponent(JSON.stringify(m)),'Content-Type':'application/octet-stream'},f,r=>say(s,r<1?t('up')+Math.floor(r*100)+'%':t('wait')));
+  const bin={'Content-Type':'application/octet-stream'},js={'Content-Type':'application/json'},show=r=>say(s,r<1?t('up')+Math.floor(r*100)+'%':t('wait'));let j;
+  if(f.size<=PART)j=await post('/api/upload',{...bin,'X-Meta':encodeURIComponent(JSON.stringify(m))},f,show);
+  else{j=await post('/api/start',js,JSON.stringify({...m,size:f.size}));
+   for(let n=1,o=0;o<f.size;n++,o+=j.part){const b=f.slice(o,o+j.part);
+    for(let k=1;;k++)try{await post('/api/part?id='+j.id+'&n='+n,{...bin,'X-Code':j.code},b,r=>show((o+r*b.size)/f.size));break}
+     catch(x){if(k===4||(x!=='net'&&x!=='server'))throw x;await new Promise(z=>setTimeout(z,k*3000))}}
+   say(s,t('wait'));await post('/api/finish',js,JSON.stringify({id:j.id,code:j.code}))}
   say(s,'','ok');const p=(x,c)=>{const q=document.createElement('p');q.append(x);if(c){const k=document.createElement('code');k.textContent=c;q.append(k)}s.append(q)};
   p(t('done'));p(t('id'),j.id);p(t('code'),j.code);p(t('save'));$('f').reset()}
  catch(x){say(s,t(x),'err')}$('go').disabled=false};
