@@ -7,9 +7,13 @@ function mk(over = {}) {
   const p = (q, a = []) => ({ bind: (...x) => p(q, x.map(v => v instanceof ArrayBuffer ? new Uint8Array(v) : v)),
     first: async () => d.prepare(q).get(...a) ?? null, all: async () => ({ results: d.prepare(q).all(...a) }), run: async () => d.prepare(q).run(...a) });
   const o = new Map(), BUCKET = { o, put: async (k, b) => { const u = new Uint8Array(await new Response(b).arrayBuffer()); o.set(k, u); return { size: u.length }; },
-    get: async (k, { range: g }) => o.has(k) ? { arrayBuffer: async () => o.get(k).slice(g.offset, g.offset + g.length).buffer } : null, delete: async k => { o.delete(k); } };
+    get: async (k, { range: g }) => o.has(k) ? { arrayBuffer: async () => o.get(k).slice(g.offset, g.offset + g.length).buffer } : null, delete: async k => { o.delete(k); }, mp: new Map(),
+    createMultipartUpload: async k => { BUCKET.mp.set('u' + k, {}); return { uploadId: 'u' + k, abort: async () => BUCKET.mp.delete('u' + k) }; },
+    resumeMultipartUpload: (k, u) => ({ abort: async () => { BUCKET.mp.delete(u); },
+      uploadPart: async (i, b) => { BUCKET.mp.get(u)[i] = new Uint8Array(await new Response(b).arrayBuffer()); return { partNumber: i, etag: 'e' + i }; },
+      complete: async ps => { const x = new Uint8Array(Buffer.concat(ps.map(q => { assert.equal(q.etag, 'e' + q.partNumber); return BUCKET.mp.get(u)[q.partNumber]; }))); o.set(k, x); BUCKET.mp.delete(u); return { size: x.length }; } }) };
   return { d, BUCKET, DB: { prepare: q => p(q), batch: async s => { for (const x of s) await x.run(); } }, AI: { run: async () => ({ response: 'липсва скоба' }) },
-    MODEL: 'm', ALLOWED_ORIGINS: O, MAX_FILE_BYTES: '52428800', D1_FILE_BYTES: '5000000', MAX_D1_BYTES: '400000000', MAX_R2_BYTES: '4000000000', MAX_PER_IP_DAY: '3', MAX_PER_DAY: '30', DIAG_PER_RUN: '2', ...over };
+    MODEL: 'm', ALLOWED_ORIGINS: O, PART_BYTES: '52428800', MAX_FILE_BYTES: '500000000', D1_FILE_BYTES: '5000000', MAX_D1_BYTES: '400000000', MAX_R2_BYTES: '4000000000', MAX_PER_IP_DAY: '3', MAX_PER_DAY: '30', DIAG_PER_RUN: '2', ...over };
 }
 const up = async (env, body, m = {}, origin = O) => { const r = await w.fetch(new Request('https://x/api/upload', { method: 'POST', body,
   headers: { Origin: origin, 'Content-Length': String(typeof body === 'string' ? Buffer.byteLength(body) : body.length), 'X-Meta': encodeURIComponent(JSON.stringify({ name: 'данни.json', email: 'a@b.bg', terms: TERMS, ...m })) } }), env); return [r.status, await r.json()]; };
@@ -17,7 +21,7 @@ const n = (e, t) => e.d.prepare(`SELECT COUNT(*) c FROM ${t}`).get().c;
 test('качване на парчета, байт по байт', async () => { const e = mk(); const b = new Uint8Array(2500000).map((_, i) => i % 251);
   const [s, j] = await up(e, b); assert.equal(s, 200); const c = e.d.prepare('SELECT data FROM chunks WHERE file_id=? ORDER BY n').all(j.id);
   assert.equal(c.length, 3); assert.deepEqual(Buffer.concat(c.map(x => x.data)), Buffer.from(b)); assert.equal(e.d.prepare('SELECT archive a FROM files').get().a, 0); });
-test('откази', async () => { const e = mk({ MAX_FILE_BYTES: '10', MAX_PER_IP_DAY: '99' });
+test('откази', async () => { const e = mk({ PART_BYTES: '10', MAX_PER_IP_DAY: '99' });
   assert.equal((await up(e, 'x', { email: 'лошо' }))[0], 400); assert.equal((await up(e, 'x', { terms: '' }))[0], 400);
   assert.equal((await up(e, ''))[0], 400); assert.equal((await up(e, 'x'.repeat(11)))[0], 413); assert.equal((await up(e, 'x', {}, 'https://evil.example'))[0], 403); assert.equal(n(e, 'files'), 0); });
 test('лимит на адрес и общо място', async () => { const e = mk(); for (let i = 0; i < 3; i++) assert.equal((await up(e, 'x'))[0], 200); assert.equal((await up(e, 'x'))[0], 429);
@@ -40,5 +44,18 @@ test('голям файл: R2, диагноза, четене на парчет�
   assert.deepEqual(Buffer.concat(e.d.prepare('SELECT data FROM chunks ORDER BY n').all().map(x => x.data)), Buffer.from(b));
   e.d.exec('UPDATE files SET want=0'); await w.scheduled({}, e); assert.equal(n(e, 'chunks'), 0);
   await cleanup(e, Date.now() + 31 * DAY); assert.equal(e.BUCKET.o.size + n(e, 'files'), 0); });
-test('над 50 MB и пълен R2 се отказват', async () => { const e = mk({ MAX_R2_BYTES: '1' });
+test('над една част и пълен R2 се отказват', async () => { const e = mk({ MAX_R2_BYTES: '1' });
   assert.deepEqual(await up(e, new Uint8Array(52428801)), [413, { ok: false, error: 'too_big' }]); assert.equal((await up(e, new Uint8Array(6000000)))[0], 507); assert.equal(e.BUCKET.o.size, 0); });
+test('на части: сглобяване, откази, изоставено качване', async () => { const e = mk({ PART_BYTES: '6000000', MAX_FILE_BYTES: '20000000', MAX_PER_IP_DAY: '9' });
+  const b = new Uint8Array(13000001).map((_, i) => i % 249), J = (p, o) => call(e, p, JSON.stringify(o));
+  const meta = { name: 'g.csv', email: 'a@b.bg', terms: TERMS, size: b.length };
+  assert.equal((await J('start', { ...meta, size: 20000001 }))[0], 413); assert.equal((await J('start', { ...meta, size: 5 }))[0], 400);
+  const [s, j] = await J('start', meta); assert.equal(s, 200); assert.equal(j.part, 6000000);
+  const P = (n, d, code = j.code) => call(e, `part?id=${j.id}&n=${n}`, d, { 'X-Code': code });
+  assert.equal((await P(1, b.slice(0, 6e6), 'x'))[0], 404); assert.equal((await P(1, b.slice(0, 5)))[0], 400); assert.equal((await P(4, b.slice(0, 5)))[0], 400);
+  assert.equal((await P(3, b.slice(12e6)))[0], 200); assert.equal((await P(1, b.slice(0, 6e6)))[0], 200);
+  assert.equal((await J('finish', j))[0], 400); await w.scheduled({}, e); assert.equal(e.d.prepare('SELECT diag_tries t FROM files').get().t, 0);
+  assert.equal((await P(2, b.slice(6e6, 12e6)))[0], 200); assert.equal((await J('finish', j))[0], 200);
+  assert.deepEqual(Buffer.from(e.BUCKET.o.get(j.id)), Buffer.from(b)); assert.equal(n(e, 'parts'), 0); assert.equal((await P(1, b.slice(0, 6e6)))[0], 404);
+  await J('start', meta); await cleanup(e, Date.now() + 2 * DAY); assert.equal(n(e, 'files'), 1); assert.equal(e.BUCKET.mp.size, 0); });
+async function call(e, p, body, h = {}) { const r = await w.fetch(new Request('https://x/api/' + p, { method: 'POST', body, headers: { Origin: O, 'Content-Length': String(body.length), ...h } }), e); return [r.status, await r.json()]; }
