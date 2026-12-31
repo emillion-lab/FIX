@@ -7,7 +7,7 @@ function mk(over = {}) {
   const p = (q, a = []) => ({ bind: (...x) => p(q, x.map(v => v instanceof ArrayBuffer ? new Uint8Array(v) : v)),
     first: async () => d.prepare(q).get(...a) ?? null, all: async () => ({ results: d.prepare(q).all(...a) }), run: async () => d.prepare(q).run(...a) });
   const o = new Map(), BUCKET = { o, put: async (k, b) => { const u = new Uint8Array(await new Response(b).arrayBuffer()); o.set(k, u); return { size: u.length }; },
-    get: async (k, { range: g }) => o.has(k) ? { arrayBuffer: async () => o.get(k).slice(g.offset, g.offset + g.length).buffer } : null, delete: async k => { o.delete(k); }, mp: new Map(),
+    get: async (k, { range: g = { offset: 0, length: 1e9 } } = {}) => o.has(k) ? { body: o.get(k), size: o.get(k).length, arrayBuffer: async () => o.get(k).slice(g.offset, g.offset + g.length).buffer } : null, delete: async k => { o.delete(k); }, mp: new Map(),
     createMultipartUpload: async k => { BUCKET.mp.set('u' + k, {}); return { uploadId: 'u' + k, abort: async () => BUCKET.mp.delete('u' + k) }; },
     resumeMultipartUpload: (k, u) => ({ abort: async () => { BUCKET.mp.delete(u); },
       uploadPart: async (i, b) => { BUCKET.mp.get(u)[i] = new Uint8Array(await new Response(b).arrayBuffer()); return { partNumber: i, etag: 'e' + i }; },
@@ -59,3 +59,15 @@ test('на части: сглобяване, откази, изоставено 
   assert.deepEqual(Buffer.from(e.BUCKET.o.get(j.id)), Buffer.from(b)); assert.equal(n(e, 'parts'), 0); assert.equal((await P(1, b.slice(0, 6e6)))[0], 404);
   await J('start', meta); await cleanup(e, Date.now() + 2 * DAY); assert.equal(n(e, 'files'), 1); assert.equal(e.BUCKET.mp.size, 0); });
 async function call(e, p, body, h = {}) { const r = await w.fetch(new Request('https://x/api/' + p, { method: 'POST', body, headers: { Origin: O, 'Content-Length': String(body.length), ...h } }), e); return [r.status, await r.json()]; }
+test('таен линк: качване на резултат, сваляне, изтичане', async () => { const e = mk(); const now = Date.now(), G = 'a'.repeat(48), U = 'b'.repeat(48);
+  const h = async t => Buffer.from(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t))).toString('hex');
+  const [, j] = await up(e, 'x'), K = 'res/' + j.id, add = async (t, op, until, key = K) => e.d.prepare('INSERT INTO grants (hash,key,op,name,until) VALUES (?,?,?,?,?)').run(await h(t), key, op, "отчет's.csv", until);
+  const get = t => w.fetch(new Request('https://x/r/' + t), e), P = (q, d, t = U) => w.fetch(new Request('https://x/api/put?' + q, { method: 'POST', headers: { 'X-Code': t }, body: d }), e);
+  await add(G, 'get', now + 7 * DAY); await add(U, 'put', now + DAY);
+  assert.equal((await get(G)).status, 404); assert.equal((await get(U)).status, 404); assert.equal((await P('n=1&of=1', 'x', G)).status, 404); assert.equal((await get('')).status, 404); assert.equal((await get(await h(G))).status, 404);
+  assert.equal((await P('n=2&of=2', 'x')).status, 400); assert.equal((await P('n=1&of=2', 'аб')).status, 200); assert.deepEqual(await (await P('n=2&of=2', 'в')).json(), { ok: true, size: 6 });
+  assert.equal((await P('n=1&of=1', 'зло')).status, 404);
+  const r = await get(G); assert.equal(await r.text(), 'абв'); assert.match(r.headers.get('Content-Disposition'), /^attachment; .*%27s\.csv$/); assert.equal(r.headers.get('Content-Length'), '6');
+  await cleanup(e, now + 6 * DAY); assert.equal((await get(G)).status, 200); await cleanup(e, now + 8 * DAY); assert.equal(e.BUCKET.o.has(K), false); assert.equal(n(e, 'grants'), 0);
+  await add(G, 'get', now - 1); assert.equal((await get(G)).status, 404);
+  e.BUCKET.o.set(K, new Uint8Array(1)); const d = await w.fetch(new Request('https://x/api/delete', { method: 'POST', headers: { Origin: O }, body: JSON.stringify(j) }), e); assert.equal(d.status, 200); assert.equal(e.BUCKET.o.size + n(e, 'grants'), 0); });
