@@ -41,9 +41,9 @@ button.sec{background:none;color:var(--tx);border:1px solid var(--line)}#lang{wi
 </ul>
 <h2>Какво става с файла ти</h2>
 <ul>
-<li>Пази се в затворено хранилище в Cloudflare. На сайта няма начин някой да го изтегли.</li>
-<li>Обработват го Емил Михов (emillion-lab) и модели с изкуствен интелект: отворени модели в Cloudflare и Claude на Anthropic. Имейлът с резултата минава през Gmail. Тези доставчици може да обработват данни извън ЕС.</li>
-<li><b>Без отметката за архив:</b> трием го 7 дни след изпратен резултат и най-късно 30 дни след качването.</li>
+<li>Пази се в затворено хранилище в Cloudflare. Никой не може да го изтегли от сайта. Ако резултатът е твърде голям за имейл, пращаме ти таен линк към него, който спира след 7 дни. Не го споделяй: всеки с линка може да свали резултата.</li>
+<li>Обработват го Емил Михов (emillion-lab) и модели с изкуствен интелект: отворени модели в Cloudflare и Claude на Anthropic. Имейлът с резултата минава през Gmail, а самият резултат може да е в Google Drive, споделен само с твоя имейл. Тези доставчици може да обработват данни извън ЕС.</li>
+<li><b>Без отметката за архив:</b> трием го заедно с резултата 7 дни след изпращането и най-късно 30 дни след качването.</li>
 <li><b>С отметката:</b> остава в архива до 2 години. Изследваме как се чупят файловете и как да се поправят. Не го публикуваме и не го продаваме.</li>
 <li>Имейла ти трием до 30 дни след качването, и в двата случая.</li>
 <li>Можеш да изтриеш файла по всяко време с кода, който получаваш. Това оттегля и съгласието за архива. До 7 дни след триене данните може да останат в резервните копия на Cloudflare.</li>
@@ -61,9 +61,9 @@ button.sec{background:none;color:var(--tx);border:1px solid var(--line)}#lang{wi
 </ul>
 <h2>What happens to your file</h2>
 <ul>
-<li>It is kept in closed storage at Cloudflare. Nobody can download it from this site.</li>
-<li>It is handled by Emil Mihov (emillion-lab) and by AI models: open models at Cloudflare, and Anthropic's Claude. The result email goes through Gmail. These providers may process data outside the EU.</li>
-<li><b>Without the archive box:</b> we delete it 7 days after sending the result, and no later than 30 days after upload.</li>
+<li>It is kept in closed storage at Cloudflare. Nobody can download it from this site. If the result is too big for email, we send you a secret link to it that stops working after 7 days. Don't share it: anyone with the link can download the result.</li>
+<li>It is handled by Emil Mihov (emillion-lab) and by AI models: open models at Cloudflare, and Anthropic's Claude. The result email goes through Gmail, and the result itself may be in Google Drive, shared only with your email address. These providers may process data outside the EU.</li>
+<li><b>Without the archive box:</b> we delete it, together with the result, 7 days after sending, and no later than 30 days after upload.</li>
 <li><b>With the box:</b> it stays in the archive for up to 2 years. We study how files break and how to repair them. We don't publish it or sell it.</li>
 <li>We delete your email address within 30 days of upload, in both cases.</li>
 <li>You can delete the file at any time with the code you receive. This also withdraws your archive consent. Data may remain in Cloudflare's backups for up to 7 days after deletion.</li>
@@ -74,7 +74,7 @@ button.sec{background:none;color:var(--tx);border:1px solid var(--line)}#lang{wi
 <form id="d"><label for="did"><span lang="bg">Номер</span><span lang="en">File number</span></label><input type="text" id="did" required autocomplete="off"><label for="dcode"><span lang="bg">Код за изтриване</span><span lang="en">Deletion code</span></label><input type="text" id="dcode" required autocomplete="off">
 <button class="sec" id="dgo"><span lang="bg">Изтрий файла</span><span lang="en">Delete file</span></button><div id="dst" role="status"></div></form>
 </main><script>
-const API='https://schupeno.mihov-emil.workers.dev',TERMS='2026-12-31',MAX=5e8,PART=99e6,$=i=>document.getElementById(i);
+const API='https://schupeno.mihov-emil.workers.dev',TERMS='2027-01-01',MAX=5e8,PART=99e6,$=i=>document.getElementById(i);
 const T={bg:{title:'FIX · Поправка на счупени файлове',ph:'Например: Excel показва всичко в една колона',up:'Качвам… ',wait:'Записвам файла…',del:'Трия…',deleted:'Файлът е изтрит.',
  done:'Файлът е приет. Работата по него продължава извън сайта и ще ти пишем на имейла.',id:'Номер: ',code:'Код за изтриване: ',save:'Запази ги сега. Кодът не може да се покаже втори път.',
  net:'Няма връзка със сървъра. Опитай пак.',meta:'Липсват данни. Презареди страницата и опитай пак.',email:'Имейлът не изглежда верен.',terms:'Условията са сменени. Презареди страницата.',ip_limit:'Стигна дневния лимит от 3 файла. Опитай утре.',day_limit:'За днес приемът е пълен. Опитай утре.',empty:'Файлът е празен (0 байта).',too_big:'Файлът е над 500 MB.',full:'Хранилището е пълно. Опитай по-късно.',not_found:'Няма такъв файл или кодът е грешен.',server:'Нещо се обърка и файлът не е приет. Опитай пак.'},
