@@ -1,4 +1,4 @@
-// FIX — приема счупени файлове в затворена D1 база. Няма ендпойнт за четене на файлове: нарочно.
+// FIX — приема счупени файлове в затворено хранилище: до 5 MB в D1, над това в R2. Няма ендпойнт за четене на файлове: нарочно.
 export const TERMS = '2026-12-31';
 const DAY = 86400000, CHUNK = 1000000;
 const enc = new TextEncoder();
@@ -18,41 +18,65 @@ async function hit(env, k, max, now) {
 async function upload(req, env, now) {
   const max = +env.MAX_FILE_BYTES;
   let m;
-  try { m = JSON.parse(decodeURIComponent(req.headers.get('X-Meta') || '')); } catch { throw new Bad(400, 'Липсват данни за файла.'); }
-  if (!m || typeof m !== 'object') throw new Bad(400, 'Липсват данни за файла.');
+  try { m = JSON.parse(decodeURIComponent(req.headers.get('X-Meta') || '')); } catch { throw new Bad(400, 'meta'); }
+  if (!m || typeof m !== 'object') throw new Bad(400, 'meta');
   const email = String(m.email || '').trim();
-  if (email.length > 200 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Bad(400, 'Имейлът не изглежда верен.');
-  if (m.terms !== TERMS) throw new Bad(400, 'Приеми условията (ако са сменени, презареди страницата).');
-  if (+(req.headers.get('Content-Length') || 0) > max) throw new Bad(413, 'Файлът е твърде голям.');
+  if (email.length > 200 || !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(email)) throw new Bad(400, 'email');
+  if (m.terms !== TERMS) throw new Bad(400, 'terms');
+  const len = +(req.headers.get('Content-Length') || 0);
+  if (!len) throw new Bad(400, 'empty');
+  if (len > max) throw new Bad(413, 'too_big');
+  const big = len > +env.D1_FILE_BYTES;
 
   const ip = await sha(`${Math.floor(now / DAY)}|${req.headers.get('CF-Connecting-IP') || '?'}`);
-  if (!await hit(env, ip.slice(0, 24), +env.MAX_PER_IP_DAY, now)) throw new Bad(429, 'Стигна дневния лимит. Опитай утре.');
-  if (!await hit(env, 'all', +env.MAX_PER_DAY, now)) throw new Bad(429, 'За днес приемът е пълен. Опитай утре.');
+  if (!await hit(env, ip.slice(0, 24), +env.MAX_PER_IP_DAY, now)) throw new Bad(429, 'ip_limit');
+  if (!await hit(env, 'all', +env.MAX_PER_DAY, now)) throw new Bad(429, 'day_limit');
 
-  const buf = await req.arrayBuffer();
-  if (!buf.byteLength) throw new Bad(400, 'Файлът е празен (0 байта).');
-  if (buf.byteLength > max) throw new Bad(413, 'Файлът е твърде голям.');
-  const used = await env.DB.prepare('SELECT COALESCE(SUM(size),0) s FROM files').first();
-  if (used.s + buf.byteLength > +env.MAX_TOTAL_BYTES) throw new Bad(507, 'Хранилището е пълно. Опитай по-късно.');
+  const used = await env.DB.prepare('SELECT COALESCE(SUM(size),0) s FROM files WHERE r2=?').bind(big ? 1 : 0).first();
+  if (used.s + len > +(big ? env.MAX_R2_BYTES : env.MAX_D1_BYTES)) throw new Bad(507, 'full');
 
   const id = rnd(5), code = rnd(12);
   const name = String(m.name || 'file').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 200) || 'file';
-  const st = [env.DB.prepare('INSERT INTO files (id,code_hash,name,size,email,note,archive,terms,created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .bind(id, await sha(code), name, buf.byteLength, email, String(m.note || '').slice(0, 1000), m.archive === true ? 1 : 0, TERMS, now)];
-  for (let i = 0, n = 0; i < buf.byteLength; i += CHUNK, n++)
-    st.push(env.DB.prepare('INSERT INTO chunks (file_id,n,data) VALUES (?,?,?)').bind(id, n, buf.slice(i, i + CHUNK)));
-  await env.DB.batch(st);
+  let size, buf;
+  if (big) size = (await env.BUCKET.put(id, req.body)).size; // поток: не минава през паметта
+  else { buf = await req.arrayBuffer(); size = buf.byteLength; }
+  try {
+    if (!size) throw new Bad(400, 'empty');
+    if (size > max) throw new Bad(413, 'too_big');
+    const st = [env.DB.prepare('INSERT INTO files (id,code_hash,name,size,email,note,archive,terms,created_at,r2,lang) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(id, await sha(code), name, size, email, String(m.note || '').slice(0, 1000), m.archive === true ? 1 : 0, TERMS, now, big ? 1 : 0, m.lang === 'en' ? 'en' : 'bg')];
+    if (buf) for (let i = 0, n = 0; i < size; i += CHUNK, n++) st.push(putChunk(env, id, n, buf.slice(i, i + CHUNK)));
+    await env.DB.batch(st);
+  } catch (e) { if (big) await env.BUCKET.delete(id); throw e; }
   return { ok: true, id, code };
 }
 
-const wipe = (env, id) => env.DB.batch([
-  env.DB.prepare('DELETE FROM chunks WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM files WHERE id=?').bind(id)]);
+const putChunk = (env, id, n, data) => env.DB.prepare('INSERT OR REPLACE INTO chunks (file_id,n,data) VALUES (?,?,?)').bind(id, n, data);
+
+async function wipe(env, id) {
+  await env.BUCKET.delete(id);
+  await env.DB.batch([env.DB.prepare('DELETE FROM chunks WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM files WHERE id=?').bind(id)]);
+}
+
+// Голям файл се чете през D1 само при поискване: want=1 копира го на парчета, want=0 ги маха, 2 = готов.
+async function stage(env) {
+  await env.DB.prepare('DELETE FROM chunks WHERE file_id IN (SELECT id FROM files WHERE r2=1 AND want=0)').run();
+  const f = await env.DB.prepare('SELECT id,size FROM files WHERE r2=1 AND want=1 ORDER BY created_at LIMIT 1').first();
+  if (!f) return;
+  let n = (await env.DB.prepare('SELECT COUNT(*) c FROM chunks WHERE file_id=?').bind(f.id).first()).c;
+  for (let i = 0; i < 20 && n * CHUNK < f.size; i++, n++) {
+    const o = await env.BUCKET.get(f.id, { range: { offset: n * CHUNK, length: Math.min(CHUNK, f.size - n * CHUNK) } });
+    if (!o) return;
+    await putChunk(env, f.id, n, await o.arrayBuffer()).run();
+  }
+  if (n * CHUNK >= f.size) await env.DB.prepare('UPDATE files SET want=2 WHERE id=?').bind(f.id).run();
+}
 
 async function remove(req, env) {
-  let b; try { b = await req.json(); } catch { throw new Bad(400, 'Невалидна заявка.'); }
+  let b; try { b = await req.json(); } catch { throw new Bad(400, 'meta'); }
   const id = String(b?.id || ''), code = String(b?.code || '');
   const r = await env.DB.prepare('SELECT code_hash FROM files WHERE id=?').bind(id).first();
-  if (!r || r.code_hash !== await sha(code)) throw new Bad(404, 'Няма такъв файл или кодът е грешен.');
+  if (!r || r.code_hash !== await sha(code)) throw new Bad(404, 'not_found');
   await wipe(env, id);
   return { ok: true };
 }
@@ -74,13 +98,14 @@ export function inspect(u8, whole) {
 }
 
 async function diagnose(env) {
-  const { results } = await env.DB.prepare('SELECT id,name,size,note FROM files WHERE diag IS NULL AND diag_tries<3 ORDER BY created_at LIMIT ?').bind(+env.DIAG_PER_RUN).all();
+  const { results } = await env.DB.prepare('SELECT id,name,size,note,r2 FROM files WHERE diag IS NULL AND diag_tries<3 ORDER BY created_at LIMIT ?').bind(+env.DIAG_PER_RUN).all();
   for (const f of results) {
     await env.DB.prepare('UPDATE files SET diag_tries=diag_tries+1 WHERE id=?').bind(f.id).run();
     try {
-      const c = await env.DB.prepare('SELECT data FROM chunks WHERE file_id=? AND n=0').bind(f.id).first();
+      const c = f.r2 ? await env.BUCKET.get(f.id, { range: { offset: 0, length: CHUNK } })
+        : await env.DB.prepare('SELECT data FROM chunks WHERE file_id=? AND n=0').bind(f.id).first();
       if (!c) continue;
-      const u8 = new Uint8Array(c.data);
+      const u8 = new Uint8Array(f.r2 ? await c.arrayBuffer() : c.data);
       const { facts, text } = inspect(u8, u8.length === f.size);
       let ai = '';
       if (text !== null) {
@@ -115,14 +140,14 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: okO ? 204 : 403, headers: h });
     try {
       if (path === '/api/health') return out({ ok: true, terms: TERMS });
-      if (!okO) throw new Bad(403, 'Непознат източник.');
+      if (!okO) throw new Bad(403, 'origin');
       if (req.method === 'POST' && path === '/api/upload') return out(await upload(req, env, Date.now()));
       if (req.method === 'POST' && path === '/api/delete') return out(await remove(req, env));
-      throw new Bad(404, 'Няма такъв адрес.');
+      throw new Bad(404, 'path');
     } catch (e) {
       if (e instanceof Bad) return out({ ok: false, error: e.message }, e.status);
-      console.log(e.stack); return out({ ok: false, error: 'Грешка в сървъра. Файлът не е приет.' }, 500);
+      console.log(e.stack); return out({ ok: false, error: 'server' }, 500);
     }
   },
-  async scheduled(_c, env) { await cleanup(env, Date.now()); await diagnose(env); }
+  async scheduled(_c, env) { await cleanup(env, Date.now()); await stage(env); await diagnose(env); }
 };
