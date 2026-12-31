@@ -1,5 +1,5 @@
-// FIX — приема счупени файлове в затворено хранилище: до 5 MB в D1, над това в R2. Няма ендпойнт за четене на файлове: нарочно.
-export const TERMS = '2026-12-31';
+// FIX — приема счупени файлове в затворено хранилище: до 5 MB в D1, над това в R2. Чете се и се пише само с таен ключ от таблицата grants. Ключове се създават само през Cloudflare акаунта.
+export const TERMS = '2027-01-01';
 const DAY = 86400000, CHUNK = 1000000;
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -101,7 +101,8 @@ async function wipe(env, id) {
   const f = await env.DB.prepare('SELECT up FROM files WHERE id=?').bind(id).first();
   if (f?.up) try { await env.BUCKET.resumeMultipartUpload(id, f.up).abort(); } catch (e) { console.log('abort', id, e.message); }
   await env.BUCKET.delete(id);
-  await env.DB.batch([env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM chunks WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM files WHERE id=?').bind(id)]);
+  await env.BUCKET.delete('res/' + id);
+  await env.DB.batch([env.DB.prepare("DELETE FROM grants WHERE key=? OR key='res/'||?").bind(id, id), env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM chunks WHERE file_id=?').bind(id), env.DB.prepare('DELETE FROM files WHERE id=?').bind(id)]);
 }
 
 // Голям файл се чете през D1 само при поискване: want=1 копира първите 100 MB на парчета, want=0 ги маха, 2 = готов.
@@ -117,6 +118,53 @@ async function stage(env) {
     await putChunk(env, f.id, n, await o.arrayBuffer()).run();
   }
   if (n * CHUNK >= end) await env.DB.prepare('UPDATE files SET want=2 WHERE id=?').bind(f.id).run();
+}
+
+// Таен ключ: в базата стои само хешът му. op: 'get' (сваляне) или 'put' (качване на резултат).
+async function grant(env, token, op, now) {
+  const g = /^[0-9a-f]{32,64}$/.test(token || '') && await env.DB.prepare('SELECT * FROM grants WHERE hash=? AND op=? AND until>?').bind(await sha(token), op, now).first();
+  if (!g) throw new Bad(404, 'not_found');
+  return g;
+}
+
+async function download(env, token, now) {
+  let g;
+  try { g = await grant(env, token, 'get', now); } catch (e) { if (!(e instanceof Bad)) throw e; }
+  const o = g && await env.BUCKET.get(g.key);
+  const h = { 'Cache-Control': 'private, no-store', 'X-Robots-Tag': 'noindex', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' };
+  if (!o) return new Response('Линкът е изтекъл или е грешен.\nThis link has expired or is wrong.\nfix@fish.taxi\n', { status: 404, headers: { ...h, 'Content-Type': 'text/plain; charset=utf-8' } });
+  const nm = encodeURIComponent(g.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16));
+  return new Response(o.body, { headers: { ...h, 'Content-Type': 'application/octet-stream', 'Content-Length': String(o.size), 'Content-Disposition': `attachment; filename="file"; filename*=UTF-8''${nm}` } });
+}
+
+// Качване на резултат от нас: n от of части (R2 иска равни части, без последната).
+async function put(req, env, q, now) {
+  const g = await grant(env, req.headers.get('X-Code'), 'put', now), n = +q.get('n'), of = +q.get('of');
+  if (!(n >= 1 && n <= of && of <= 20)) throw new Bad(400, 'meta');
+  if (of === 1) return { ok: true, size: (await env.BUCKET.put(g.key, req.body)).size };
+  if (!g.up) {
+    if (n !== 1) throw new Bad(400, 'meta');
+    g.up = (await env.BUCKET.createMultipartUpload(g.key)).uploadId;
+    await env.DB.prepare('UPDATE grants SET up=? WHERE hash=?').bind(g.up, g.hash).run();
+  }
+  const m = env.BUCKET.resumeMultipartUpload(g.key, g.up), x = await m.uploadPart(n, req.body);
+  await env.DB.prepare('INSERT OR REPLACE INTO parts (file_id,n,etag) VALUES (?,?,?)').bind(g.key, n, x.etag).run();
+  if (n < of) return { ok: true };
+  const { results } = await env.DB.prepare('SELECT n,etag FROM parts WHERE file_id=? ORDER BY n').bind(g.key).all();
+  if (results.length !== of) throw new Bad(400, 'meta');
+  const o = await m.complete(results.map(y => ({ partNumber: y.n, etag: y.etag })));
+  await env.DB.batch([env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(g.key), env.DB.prepare('DELETE FROM grants WHERE hash=?').bind(g.hash)]);
+  return { ok: true, size: o.size };
+}
+
+// Изтекъл ключ за сваляне на резултат трие и самия резултат.
+async function expire(env, now) {
+  const { results } = await env.DB.prepare('SELECT * FROM grants WHERE until<=? LIMIT 20').bind(now).all();
+  for (const g of results) {
+    if (g.up) try { await env.BUCKET.resumeMultipartUpload(g.key, g.up).abort(); } catch (e) { console.log('abort', e.message); }
+    if (g.op === 'get' && g.key.startsWith('res/')) await env.BUCKET.delete(g.key);
+    await env.DB.batch([env.DB.prepare('DELETE FROM grants WHERE hash=?').bind(g.hash), ...(g.op === 'put' ? [env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(g.key)] : [])]);
+  }
 }
 
 async function remove(req, env) {
@@ -174,6 +222,7 @@ export async function cleanup(env, now) {
     .bind(now - 7 * DAY, now - 30 * DAY, now - 730 * DAY, now - DAY).all();
   for (const r of results) await wipe(env, r.id);
   await env.DB.prepare('UPDATE files SET email=NULL WHERE email IS NOT NULL AND created_at<?').bind(now - 30 * DAY).run();
+  await expire(env, now);
   await env.DB.prepare('DELETE FROM hits WHERE day<?').bind(Math.floor(now / DAY) - 1).run();
 }
 
@@ -187,6 +236,8 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { status: okO ? 204 : 403, headers: h });
     try {
       if (path === '/api/health') return out({ ok: true, terms: TERMS });
+      if (req.method === 'GET' && path.startsWith('/r/')) return await download(env, path.slice(3), Date.now());
+      if (req.method === 'POST' && path === '/api/put') return out(await put(req, env, url.searchParams, Date.now()));
       if (!okO) throw new Bad(403, 'origin');
       if (req.method === 'POST' && path === '/api/upload') return out(await upload(req, env, Date.now()));
       if (req.method === 'POST' && path === '/api/start') return out(await start(req, env, Date.now()));
